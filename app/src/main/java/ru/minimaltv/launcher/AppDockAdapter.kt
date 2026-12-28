@@ -1,0 +1,58 @@
+package ru.minimaltv.launcher
+
+import android.graphics.drawable.Drawable
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ImageView
+import androidx.recyclerview.widget.RecyclerView
+
+data class DockItem(
+    val packageName: String,
+    val label: String,
+    val icon: Drawable?,
+    val isAddButton: Boolean = false
+)
+
+class AppDockAdapter(
+    private var items: List<DockItem>,
+    private val onClick: (DockItem) -> Unit,
+    private val onFocus: (DockItem) -> Unit
+) : RecyclerView.Adapter<AppDockAdapter.VH>() {
+
+    class VH(view: View) : RecyclerView.ViewHolder(view) {
+        val icon: ImageView = view.findViewById(R.id.ivAppIcon)
+    }
+
+    fun submit(newItems: List<DockItem>) {
+        items = newItems
+        notifyDataSetChanged()
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+        val v = LayoutInflater.from(parent.context).inflate(R.layout.item_app, parent, false)
+        return VH(v)
+    }
+
+    override fun getItemCount(): Int = items.size
+
+    override fun onBindViewHolder(holder: VH, position: Int) {
+        val item = items[position]
+        if (item.isAddButton) {
+            holder.icon.setImageResource(R.drawable.ic_add)
+        } else {
+            holder.icon.setImageDrawable(item.icon)
+        }
+
+        holder.itemView.setOnClickListener { onClick(item) }
+        holder.itemView.setOnFocusChangeListener { v, hasFocus ->
+            v.animate()
+                .scaleX(if (hasFocus) 1.14f else 1f)
+                .scaleY(if (hasFocus) 1.14f else 1f)
+                .translationY(if (hasFocus) -6f else 0f)
+                .setDuration(160)
+                .start()
+            if (hasFocus) onFocus(item)
+        }
+    }
+}

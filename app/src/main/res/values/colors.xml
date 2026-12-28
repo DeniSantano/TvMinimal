@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_dark">#FF090B10</color>
+    <color name="glass_bg">#6B0F131A</color>
+    <color name="glass_stroke">#26FFFFFF</color>
+    <color name="text_primary">#FFF8FAFC</color>
+    <color name="text_secondary">#CCFFFFFF</color>
+    <color name="bt_active">#FF38BDF8</color>
+</resources>
