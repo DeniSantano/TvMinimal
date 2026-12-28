@@ -5,8 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.graphics.Color
-import android.media.AudioAttributes
-import android.media.MediaPlayer
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -24,6 +22,16 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import kotlinx.coroutines.CoroutineScope
@@ -33,6 +41,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 
+@UnstableApi
 class MainActivity : AppCompatActivity() {
 
     companion object {
@@ -66,10 +75,16 @@ class MainActivity : AppCompatActivity() {
     private var activeA = true
     private var networkCallbackRegistered = false
 
-    private var mediaPlayer: MediaPlayer? = null
+    private var exoPlayer: ExoPlayer? = null
     private var radioPlaying = false
     private var radioPreparing = false
     private var usedFallbackStream = false
+
+    private val retryRadioRunnable = Runnable {
+        if (prefs.radioEnabled && !radioPlaying && !radioPreparing) {
+            startRadio()
+        }
+    }
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -157,39 +172,51 @@ class MainActivity : AppCompatActivity() {
         focusFirstDockApp()
     }
 
+    override fun onStart() {
+        super.onStart()
+        registerNetworkCallback()
+        if (prefs.radioEnabled && !radioPlaying && !radioPreparing) {
+            startRadio()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
-        registerNetworkCallback()
         refreshConnectivity()
         handler.removeCallbacks(wpRunnable)
         handler.postDelayed(wpRunnable, prefs.wallpaperIntervalSec * 1000L)
         handler.removeCallbacks(weatherRunnable)
         handler.postDelayed(weatherRunnable, 30 * 60 * 1000L)
-        if (prefs.radioEnabled && !radioPlaying && !radioPreparing) {
-            startRadio()
-        }
         focusFirstDockApp()
     }
 
     override fun onPause() {
         super.onPause()
-        unregisterNetworkCallback()
         handler.removeCallbacks(wpRunnable)
         handler.removeCallbacks(weatherRunnable)
-        // Автопауза радио при запуске YouTube / другого приложения
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Останавливаем радио именно в onStop (когда реально уходим в другое приложение),
+        // а не в onPause, чтобы системные оверлеи и диалоги не ставили поток на паузу
+        unregisterNetworkCallback()
+        handler.removeCallbacks(retryRadioRunnable)
         stopRadio()
     }
 
     override fun onDestroy() {
         super.onDestroy()
         unregisterNetworkCallback()
+        handler.removeCallbacks(retryRadioRunnable)
         stopRadio()
         scope.cancel()
     }
 
-    /* One World Radio (Tomorrowland) */
+    /* One World Radio (Tomorrowland) via Media3 ExoPlayer */
     private fun toggleRadio() {
         prefs.radioEnabled = !prefs.radioEnabled
+        handler.removeCallbacks(retryRadioRunnable)
         if (prefs.radioEnabled) {
             usedFallbackStream = false
             startRadio()
@@ -205,52 +232,85 @@ class MainActivity : AppCompatActivity() {
         radioPreparing = true
         updateRadioUi()
 
-        try {
-            val mp = MediaPlayer().apply {
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build()
-                )
-                setDataSource(streamUrl)
-                setOnPreparedListener {
-                    radioPreparing = false
-                    radioPlaying = true
-                    it.start()
-                    updateRadioUi()
-                }
-                setOnErrorListener { _, _, _ ->
-                    radioPreparing = false
-                    radioPlaying = false
-                    if (!usedFallbackStream) {
-                        usedFallbackStream = true
-                        handler.post { startRadio() }
-                    } else {
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(10_000)
+            .setReadTimeoutMs(15_000)
+            .setUserAgent("MinimalTVLauncher/1.2 (Android TV)")
+
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(15_000, 45_000, 2_500, 5_000)
+            .build()
+
+        val player = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .setLoadControl(loadControl)
+            .build()
+
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+        player.setAudioAttributes(audioAttrs, true)
+        player.setMediaItem(MediaItem.fromUri(streamUrl))
+
+        player.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                when (playbackState) {
+                    Player.STATE_BUFFERING -> {
+                        radioPreparing = true
                         updateRadioUi()
                     }
-                    true
+                    Player.STATE_READY -> {
+                        radioPreparing = false
+                        radioPlaying = player.playWhenReady
+                        updateRadioUi()
+                    }
+                    Player.STATE_ENDED -> {
+                        radioPreparing = false
+                        radioPlaying = false
+                        updateRadioUi()
+                        if (prefs.radioEnabled) {
+                            handler.removeCallbacks(retryRadioRunnable)
+                            handler.postDelayed(retryRadioRunnable, 3_000L)
+                        }
+                    }
+                    Player.STATE_IDLE -> Unit
                 }
-                prepareAsync()
             }
-            mediaPlayer = mp
-        } catch (_: Exception) {
-            radioPreparing = false
-            radioPlaying = false
-            updateRadioUi()
-        }
+
+            override fun onPlayerError(error: PlaybackException) {
+                radioPreparing = false
+                radioPlaying = false
+                if (!usedFallbackStream) {
+                    usedFallbackStream = true
+                    handler.postDelayed(retryRadioRunnable, 1_500L)
+                } else {
+                    updateRadioUi()
+                    Toast.makeText(
+                        this@MainActivity,
+                        "OWR: ${error.errorCodeName}",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        })
+
+        player.playWhenReady = true
+        player.prepare()
+        exoPlayer = player
     }
 
     private fun stopRadio() {
         radioPreparing = false
         radioPlaying = false
         try {
-            mediaPlayer?.stop()
+            exoPlayer?.stop()
         } catch (_: Exception) {}
         try {
-            mediaPlayer?.release()
+            exoPlayer?.release()
         } catch (_: Exception) {}
-        mediaPlayer = null
+        exoPlayer = null
         updateRadioUi()
     }
 
