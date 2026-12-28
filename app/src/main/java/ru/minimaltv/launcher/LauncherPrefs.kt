@@ -25,4 +25,8 @@ class LauncherPrefs(context: Context) {
     var radioEnabled: Boolean
         get() = sp.getBoolean("radio_enabled", true)
         set(value) = sp.edit().putBoolean("radio_enabled", value).apply()
+
+    var selectedRadioIndex: Int
+        get() = sp.getInt("selected_radio_index", 0)
+        set(value) = sp.edit().putInt("selected_radio_index", value).apply()
 }

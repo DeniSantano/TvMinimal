@@ -41,14 +41,37 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 
+data class RadioStation(
+    val shortName: String,
+    val fullName: String,
+    val primaryUrl: String,
+    val fallbackUrl: String? = null
+)
+
 @UnstableApi
 class MainActivity : AppCompatActivity() {
 
     companion object {
-        private const val OWR_STREAM_PRIMARY =
-            "https://playerservices.streamtheworld.com/api/livestream-redirect/OWR_INTERNATIONAL.mp3"
-        private const val OWR_STREAM_FALLBACK =
-            "https://playerservices.streamtheworld.com/api/livestream-redirect/OWR_INTERNATIONAL_ADP.aac"
+        private val RADIO_STATIONS = listOf(
+            RadioStation(
+                shortName = "One World",
+                fullName = "Tomorrowland One World Radio",
+                primaryUrl = "https://playerservices.streamtheworld.com/api/livestream-redirect/OWR_INTERNATIONAL.mp3",
+                fallbackUrl = "https://playerservices.streamtheworld.com/api/livestream-redirect/OWR_INTERNATIONAL_ADP.aac"
+            ),
+            RadioStation(
+                shortName = "FG Deep",
+                fullName = "Radio FG Deep Dance",
+                primaryUrl = "https://stream.rcs.revma.com/tmbhq479n98uv",
+                fallbackUrl = "https://str.pcradio.ru/radiofg_deepdance-hi"
+            ),
+            RadioStation(
+                shortName = "Dance RO",
+                fullName = "Dance FM Romania",
+                primaryUrl = "https://str.pcradio.ru/dancefm_ro-hi",
+                fallbackUrl = null
+            )
+        )
     }
 
     private lateinit var prefs: LauncherPrefs
@@ -120,6 +143,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun currentStation(): RadioStation {
+        val idx = prefs.selectedRadioIndex.coerceIn(0, RADIO_STATIONS.lastIndex)
+        return RADIO_STATIONS[idx]
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -146,13 +174,20 @@ class MainActivity : AppCompatActivity() {
             onClick = { item ->
                 if (item.isAddButton) showAppPickerDialog() else launchApp(item.packageName)
             },
-            onFocus = { item -> tvFocusedApp.text = item.label }
+            onFocus = { item -> tvFocusedApp.text = item.label },
+            onWrapToPosition = { targetPos -> focusDockPosition(targetPos) }
         )
         rvDock.adapter = dockAdapter
 
-        findViewById<View>(R.id.btnRadio).setOnClickListener {
+        val btnRadio = findViewById<View>(R.id.btnRadio)
+        btnRadio.setOnClickListener {
             toggleRadio()
         }
+        btnRadio.setOnLongClickListener {
+            showRadioPickerDialog()
+            true
+        }
+
         findViewById<View>(R.id.btnWifi).setOnClickListener {
             startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
         }
@@ -169,7 +204,7 @@ class MainActivity : AppCompatActivity() {
         refreshConnectivity()
         refreshWeather()
         updateRadioUi()
-        focusFirstDockApp()
+        focusDockPosition(0)
     }
 
     override fun onStart() {
@@ -187,7 +222,7 @@ class MainActivity : AppCompatActivity() {
         handler.postDelayed(wpRunnable, prefs.wallpaperIntervalSec * 1000L)
         handler.removeCallbacks(weatherRunnable)
         handler.postDelayed(weatherRunnable, 30 * 60 * 1000L)
-        focusFirstDockApp()
+        focusDockPosition(0)
     }
 
     override fun onPause() {
@@ -198,8 +233,6 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
-        // Останавливаем радио именно в onStop (когда реально уходим в другое приложение),
-        // а не в onPause, чтобы системные оверлеи и диалоги не ставили поток на паузу
         unregisterNetworkCallback()
         handler.removeCallbacks(retryRadioRunnable)
         stopRadio()
@@ -213,7 +246,25 @@ class MainActivity : AppCompatActivity() {
         scope.cancel()
     }
 
-    /* One World Radio (Tomorrowland) via Media3 ExoPlayer */
+    /* Radio stations & Media3 ExoPlayer */
+    private fun showRadioPickerDialog() {
+        val titles = RADIO_STATIONS.map { it.fullName }.toTypedArray()
+        val currentIdx = prefs.selectedRadioIndex.coerceIn(0, RADIO_STATIONS.lastIndex)
+
+        AlertDialog.Builder(this)
+            .setTitle("Выберите радиостанцию")
+            .setSingleChoiceItems(titles, currentIdx) { dialog, which ->
+                prefs.selectedRadioIndex = which
+                prefs.radioEnabled = true
+                usedFallbackStream = false
+                handler.removeCallbacks(retryRadioRunnable)
+                startRadio()
+                dialog.dismiss()
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
     private fun toggleRadio() {
         prefs.radioEnabled = !prefs.radioEnabled
         handler.removeCallbacks(retryRadioRunnable)
@@ -228,7 +279,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun startRadio() {
         stopRadio()
-        val streamUrl = if (usedFallbackStream) OWR_STREAM_FALLBACK else OWR_STREAM_PRIMARY
+        val station = currentStation()
+        val streamUrl = if (usedFallbackStream && station.fallbackUrl != null) {
+            station.fallbackUrl
+        } else {
+            station.primaryUrl
+        }
         radioPreparing = true
         updateRadioUi()
 
@@ -236,7 +292,7 @@ class MainActivity : AppCompatActivity() {
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(10_000)
             .setReadTimeoutMs(15_000)
-            .setUserAgent("MinimalTVLauncher/1.2 (Android TV)")
+            .setUserAgent("MinimalTVLauncher/1.3 (Android TV)")
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(15_000, 45_000, 2_500, 5_000)
@@ -252,6 +308,7 @@ class MainActivity : AppCompatActivity() {
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
         player.setAudioAttributes(audioAttrs, true)
+        player.volume = 1.0f
         player.setMediaItem(MediaItem.fromUri(streamUrl))
 
         player.addListener(object : Player.Listener {
@@ -282,14 +339,14 @@ class MainActivity : AppCompatActivity() {
             override fun onPlayerError(error: PlaybackException) {
                 radioPreparing = false
                 radioPlaying = false
-                if (!usedFallbackStream) {
+                if (!usedFallbackStream && station.fallbackUrl != null) {
                     usedFallbackStream = true
                     handler.postDelayed(retryRadioRunnable, 1_500L)
                 } else {
                     updateRadioUi()
                     Toast.makeText(
                         this@MainActivity,
-                        "OWR: ${error.errorCodeName}",
+                        "${station.shortName}: ${error.errorCodeName}",
                         Toast.LENGTH_SHORT
                     ).show()
                 }
@@ -315,28 +372,32 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateRadioUi() {
+        val station = currentStation()
         val active = radioPlaying || radioPreparing
         radioDot.alpha = if (radioPlaying) 1f else 0.25f
         ivRadio.setColorFilter(
             if (active) Color.parseColor("#38BDF8") else Color.parseColor("#99FFFFFF")
         )
         tvRadio.text = when {
-            radioPreparing -> "OWR · ..."
-            radioPlaying -> "One World"
-            else -> "OWR · пауза"
+            radioPreparing -> "${station.shortName} · ..."
+            radioPlaying -> station.shortName
+            else -> "${station.shortName} · пауза"
         }
     }
 
-    private fun focusFirstDockApp() {
+    /* Carousel focus helper */
+    private fun focusDockPosition(pos: Int) {
+        if (dockAdapter.itemCount == 0) return
+        val safePos = pos.coerceIn(0, dockAdapter.itemCount - 1)
         rvDock.post {
-            val vh = rvDock.findViewHolderForAdapterPosition(0)
+            val vh = rvDock.findViewHolderForAdapterPosition(safePos)
             if (vh != null) {
                 vh.itemView.requestFocus()
             } else {
-                rvDock.scrollToPosition(0)
+                rvDock.smoothScrollToPosition(safePos)
                 rvDock.postDelayed({
-                    rvDock.findViewHolderForAdapterPosition(0)?.itemView?.requestFocus()
-                }, 120)
+                    rvDock.findViewHolderForAdapterPosition(safePos)?.itemView?.requestFocus()
+                }, 140)
             }
         }
     }
@@ -440,7 +501,7 @@ class MainActivity : AppCompatActivity() {
         }
         items.add(DockItem("__add__", "Назначить приложения", null, isAddButton = true))
         dockAdapter.submit(items)
-        focusFirstDockApp()
+        focusDockPosition(0)
     }
 
     private fun launchApp(pkg: String) {
@@ -482,7 +543,8 @@ class MainActivity : AppCompatActivity() {
     private fun showSettingsDialog() {
         val radioStatus = if (prefs.radioEnabled) "вкл" else "выкл"
         val options = arrayOf(
-            "Радио One World Radio ($radioStatus)",
+            "Выбрать радиостанцию (${currentStation().shortName})",
+            "Радио ($radioStatus)",
             "Назначить приложения в док",
             "Ключ Яндекс.Погоды API (Самара)",
             "Следующие обои сейчас",
@@ -493,12 +555,13 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Настройки")
             .setItems(options) { _, which ->
                 when (which) {
-                    0 -> toggleRadio()
-                    1 -> showAppPickerDialog()
-                    2 -> showYandexKeyDialog()
-                    3 -> showNextWallpaper()
-                    4 -> openAmbientMode()
-                    5 -> startActivity(Intent(Settings.ACTION_SETTINGS))
+                    0 -> showRadioPickerDialog()
+                    1 -> toggleRadio()
+                    2 -> showAppPickerDialog()
+                    3 -> showYandexKeyDialog()
+                    4 -> showNextWallpaper()
+                    5 -> openAmbientMode()
+                    6 -> startActivity(Intent(Settings.ACTION_SETTINGS))
                 }
             }
             .show()
