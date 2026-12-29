@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/cubeContainer"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/bg_dark">
 
-    <!-- Background wallpaper crossfade layers -->
+    <!-- Background wallpaper crossfade layers (shared across both cube faces) -->
     <ImageView
         android:id="@+id/wpLayerA"
         android:layout_width="match_parent"
@@ -26,8 +27,9 @@
         android:layout_height="match_parent"
         android:background="#52000000" />
 
-    <!-- UI Layer -->
+    <!-- CUBE FACE 1: Minimalist Home Screen -->
     <RelativeLayout
+        android:id="@+id/homeFace"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:paddingStart="36dp"
@@ -45,7 +47,7 @@
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
-            <!-- One World Radio Pill -->
+            <!-- Radio Pill (tap = play/pause, hold = pick station) -->
             <LinearLayout
                 android:id="@+id/btnRadio"
                 android:layout_width="wrap_content"
@@ -207,7 +209,7 @@
                 android:textSize="15sp" />
         </LinearLayout>
 
-        <!-- Bottom App Dock -->
+        <!-- Bottom App Dock Carousel -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -235,14 +237,76 @@
                 android:paddingStart="16dp"
                 android:paddingEnd="16dp" />
 
-            <TextView
-                android:id="@+id/tvWpCaption"
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:gravity="start"
-                android:textColor="#99FFFFFF"
-                android:textSize="12sp" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/tvWpCaption"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:gravity="start"
+                    android:textColor="#99FFFFFF"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="↓ Все приложения"
+                    android:textColor="#80FFFFFF"
+                    android:textSize="12sp" />
+            </LinearLayout>
         </LinearLayout>
     </RelativeLayout>
+
+    <!-- CUBE FACE 2: All Installed Apps Grid (Large Tiles) -->
+    <LinearLayout
+        android:id="@+id/allAppsFace"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#C2090B10"
+        android:orientation="vertical"
+        android:paddingStart="36dp"
+        android:paddingTop="28dp"
+        android:paddingEnd="36dp"
+        android:paddingBottom="24dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="14dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:fontFamily="sans-serif-light"
+                android:text="Все приложения"
+                android:textColor="@color/text_primary"
+                android:textSize="26sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="↑ или Назад — на главную"
+                android:textColor="#99FFFFFF"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/rvAllApps"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:clipChildren="false"
+            android:clipToPadding="false"
+            android:paddingBottom="16dp" />
+    </LinearLayout>
 </FrameLayout>

@@ -19,7 +19,8 @@ class AppDockAdapter(
     private var items: List<DockItem>,
     private val onClick: (DockItem) -> Unit,
     private val onFocus: (DockItem) -> Unit,
-    private val onWrapToPosition: (Int) -> Unit
+    private val onWrapToPosition: (Int) -> Unit,
+    private val onPressDown: () -> Unit
 ) : RecyclerView.Adapter<AppDockAdapter.VH>() {
 
     class VH(view: View) : RecyclerView.ViewHolder(view) {
@@ -57,17 +58,22 @@ class AppDockAdapter(
             if (hasFocus) onFocus(item)
         }
 
-        // Карусельный переход по кругу на краях нижнего ряда
         holder.itemView.setOnKeyListener { _, keyCode, event ->
-            if (event.action == KeyEvent.ACTION_DOWN && items.size > 1) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
                 val pos = holder.bindingAdapterPosition
-                if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT && pos == items.size - 1) {
-                    onWrapToPosition(0)
+                if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                    onPressDown()
                     return@setOnKeyListener true
                 }
-                if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT && pos == 0) {
-                    onWrapToPosition(items.size - 1)
-                    return@setOnKeyListener true
+                if (items.size > 1) {
+                    if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT && pos == items.size - 1) {
+                        onWrapToPosition(0)
+                        return@setOnKeyListener true
+                    }
+                    if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT && pos == 0) {
+                        onWrapToPosition(items.size - 1)
+                        return@setOnKeyListener true
+                    }
                 }
             }
             false

@@ -14,12 +14,14 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.View
+import android.view.animation.DecelerateInterpolator
 import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.media3.common.AudioAttributes
@@ -32,6 +34,7 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import kotlinx.coroutines.CoroutineScope
@@ -52,6 +55,9 @@ data class RadioStation(
 class MainActivity : AppCompatActivity() {
 
     companion object {
+        private const val ALL_APPS_COLUMNS = 6
+        private const val CUBE_DURATION_MS = 420L
+
         private val RADIO_STATIONS = listOf(
             RadioStation(
                 shortName = "One World",
@@ -75,6 +81,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private lateinit var prefs: LauncherPrefs
+    private lateinit var homeFace: View
+    private lateinit var allAppsFace: View
     private lateinit var wpA: ImageView
     private lateinit var wpB: ImageView
     private lateinit var tvWpCaption: TextView
@@ -87,7 +95,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var radioDot: View
     private lateinit var tvFocusedApp: TextView
     private lateinit var rvDock: RecyclerView
+    private lateinit var rvAllApps: RecyclerView
     private lateinit var dockAdapter: AppDockAdapter
+    private lateinit var allAppsAdapter: AllAppsAdapter
     private lateinit var connectivityManager: ConnectivityManager
 
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
@@ -97,6 +107,8 @@ class MainActivity : AppCompatActivity() {
     private var wpIndex = 0
     private var activeA = true
     private var networkCallbackRegistered = false
+    private var showingAllApps = false
+    private var isFlipping = false
 
     private var exoPlayer: ExoPlayer? = null
     private var radioPlaying = false
@@ -155,6 +167,8 @@ class MainActivity : AppCompatActivity() {
         prefs = LauncherPrefs(this)
         connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
+        homeFace = findViewById(R.id.homeFace)
+        allAppsFace = findViewById(R.id.allAppsFace)
         wpA = findViewById(R.id.wpLayerA)
         wpB = findViewById(R.id.wpLayerB)
         tvWpCaption = findViewById(R.id.tvWpCaption)
@@ -167,6 +181,11 @@ class MainActivity : AppCompatActivity() {
         radioDot = findViewById(R.id.radioDot)
         tvFocusedApp = findViewById(R.id.tvFocusedApp)
 
+        // Глубина 3D-перспективы для эффекта переворота куба
+        val camDist = 9000f * resources.displayMetrics.density
+        homeFace.cameraDistance = camDist
+        allAppsFace.cameraDistance = camDist
+
         rvDock = findViewById(R.id.rvDock)
         rvDock.layoutManager = LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
         dockAdapter = AppDockAdapter(
@@ -175,9 +194,28 @@ class MainActivity : AppCompatActivity() {
                 if (item.isAddButton) showAppPickerDialog() else launchApp(item.packageName)
             },
             onFocus = { item -> tvFocusedApp.text = item.label },
-            onWrapToPosition = { targetPos -> focusDockPosition(targetPos) }
+            onWrapToPosition = { targetPos -> focusDockPosition(targetPos) },
+            onPressDown = { flipToAllApps() }
         )
         rvDock.adapter = dockAdapter
+
+        rvAllApps = findViewById(R.id.rvAllApps)
+        rvAllApps.layoutManager = GridLayoutManager(this, ALL_APPS_COLUMNS)
+        allAppsAdapter = AllAppsAdapter(
+            items = emptyList(),
+            spanCount = ALL_APPS_COLUMNS,
+            onClick = { item -> launchApp(item.packageName) },
+            onBackToHome = { flipToHome() }
+        )
+        rvAllApps.adapter = allAppsAdapter
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (showingAllApps) {
+                    flipToHome()
+                }
+            }
+        })
 
         val btnRadio = findViewById<View>(R.id.btnRadio)
         btnRadio.setOnClickListener {
@@ -200,6 +238,7 @@ class MainActivity : AppCompatActivity() {
 
         loadWallpapers()
         reloadDock()
+        reloadAllApps()
         showNextWallpaper()
         refreshConnectivity()
         refreshWeather()
@@ -218,11 +257,14 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshConnectivity()
+        reloadAllApps()
         handler.removeCallbacks(wpRunnable)
         handler.postDelayed(wpRunnable, prefs.wallpaperIntervalSec * 1000L)
         handler.removeCallbacks(weatherRunnable)
         handler.postDelayed(weatherRunnable, 30 * 60 * 1000L)
-        focusDockPosition(0)
+        if (!showingAllApps) {
+            focusDockPosition(0)
+        }
     }
 
     override fun onPause() {
@@ -244,6 +286,142 @@ class MainActivity : AppCompatActivity() {
         handler.removeCallbacks(retryRadioRunnable)
         stopRadio()
         scope.cancel()
+    }
+
+    /* 3D Cube Flip between Home and All Apps */
+    private fun flipToAllApps() {
+        if (showingAllApps || isFlipping) return
+        val h = homeFace.height.toFloat()
+        if (h <= 0f) return
+
+        isFlipping = true
+        showingAllApps = true
+        val interp = DecelerateInterpolator()
+
+        allAppsFace.visibility = View.VISIBLE
+        allAppsFace.pivotX = allAppsFace.width / 2f
+        allAppsFace.pivotY = h / 2f
+        allAppsFace.translationY = h * 0.5f
+        allAppsFace.rotationX = -90f
+        allAppsFace.alpha = 0.35f
+
+        homeFace.pivotX = homeFace.width / 2f
+        homeFace.pivotY = h / 2f
+        homeFace.rotationX = 0f
+        homeFace.translationY = 0f
+
+        homeFace.animate()
+            .rotationX(90f)
+            .translationY(-h * 0.5f)
+            .alpha(0f)
+            .setDuration(CUBE_DURATION_MS)
+            .setInterpolator(interp)
+            .withEndAction {
+                homeFace.visibility = View.GONE
+                homeFace.rotationX = 0f
+                homeFace.translationY = 0f
+                homeFace.alpha = 1f
+            }
+            .start()
+
+        allAppsFace.animate()
+            .rotationX(0f)
+            .translationY(0f)
+            .alpha(1f)
+            .setDuration(CUBE_DURATION_MS)
+            .setInterpolator(interp)
+            .withEndAction {
+                isFlipping = false
+                focusAllAppsPosition(0)
+            }
+            .start()
+    }
+
+    private fun flipToHome() {
+        if (!showingAllApps || isFlipping) return
+        val h = allAppsFace.height.toFloat()
+        if (h <= 0f) return
+
+        isFlipping = true
+        showingAllApps = false
+        val interp = DecelerateInterpolator()
+
+        homeFace.visibility = View.VISIBLE
+        homeFace.pivotX = homeFace.width / 2f
+        homeFace.pivotY = h / 2f
+        homeFace.translationY = -h * 0.5f
+        homeFace.rotationX = 90f
+        homeFace.alpha = 0.35f
+
+        allAppsFace.pivotX = allAppsFace.width / 2f
+        allAppsFace.pivotY = h / 2f
+        allAppsFace.rotationX = 0f
+        allAppsFace.translationY = 0f
+
+        allAppsFace.animate()
+            .rotationX(-90f)
+            .translationY(h * 0.5f)
+            .alpha(0f)
+            .setDuration(CUBE_DURATION_MS)
+            .setInterpolator(interp)
+            .withEndAction {
+                allAppsFace.visibility = View.GONE
+                allAppsFace.rotationX = 0f
+                allAppsFace.translationY = 0f
+                allAppsFace.alpha = 1f
+            }
+            .start()
+
+        homeFace.animate()
+            .rotationX(0f)
+            .translationY(0f)
+            .alpha(1f)
+            .setDuration(CUBE_DURATION_MS)
+            .setInterpolator(interp)
+            .withEndAction {
+                isFlipping = false
+                focusDockPosition(0)
+            }
+            .start()
+    }
+
+    private fun reloadAllApps() {
+        val pm = packageManager
+        val seen = linkedMapOf<String, DockItem>()
+
+        // Сначала TV-приложения (LEANBACK_LAUNCHER), затем обычные установленные (LAUNCHER)
+        val categories = listOf(Intent.CATEGORY_LEANBACK_LAUNCHER, Intent.CATEGORY_LAUNCHER)
+        for (cat in categories) {
+            val intent = Intent(Intent.ACTION_MAIN).addCategory(cat)
+            for (ri in pm.queryIntentActivities(intent, 0)) {
+                val pkg = ri.activityInfo.packageName
+                if (pkg == packageName || seen.containsKey(pkg)) continue
+                seen[pkg] = DockItem(
+                    packageName = pkg,
+                    label = ri.loadLabel(pm).toString(),
+                    icon = ri.loadIcon(pm)
+                )
+            }
+        }
+
+        val sorted = seen.values.sortedBy { it.label.lowercase() }
+        allAppsAdapter.submit(sorted)
+    }
+
+    private fun focusAllAppsPosition(pos: Int) {
+        if (allAppsAdapter.itemCount == 0) return
+        val safePos = pos.coerceIn(0, allAppsAdapter.itemCount - 1)
+        rvAllApps.post {
+            val vh = rvAllApps.findViewHolderForAdapterPosition(safePos)
+            if (vh != null) {
+                vh.itemView.requestFocus()
+            } else {
+                rvAllApps.scrollToPosition(safePos)
+                rvAllApps.postDelayed({
+                    rvAllApps.findViewHolderForAdapterPosition(safePos)?.itemView?.requestFocus()
+                }, 140)
+            }
+        }
     }
 
     /* Radio stations & Media3 ExoPlayer */
@@ -292,7 +470,7 @@ class MainActivity : AppCompatActivity() {
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(10_000)
             .setReadTimeoutMs(15_000)
-            .setUserAgent("MinimalTVLauncher/1.3 (Android TV)")
+            .setUserAgent("MinimalTVLauncher/1.4 (Android TV)")
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(15_000, 45_000, 2_500, 5_000)
@@ -543,6 +721,7 @@ class MainActivity : AppCompatActivity() {
     private fun showSettingsDialog() {
         val radioStatus = if (prefs.radioEnabled) "вкл" else "выкл"
         val options = arrayOf(
+            "Все приложения",
             "Выбрать радиостанцию (${currentStation().shortName})",
             "Радио ($radioStatus)",
             "Назначить приложения в док",
@@ -555,13 +734,14 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Настройки")
             .setItems(options) { _, which ->
                 when (which) {
-                    0 -> showRadioPickerDialog()
-                    1 -> toggleRadio()
-                    2 -> showAppPickerDialog()
-                    3 -> showYandexKeyDialog()
-                    4 -> showNextWallpaper()
-                    5 -> openAmbientMode()
-                    6 -> startActivity(Intent(Settings.ACTION_SETTINGS))
+                    0 -> flipToAllApps()
+                    1 -> showRadioPickerDialog()
+                    2 -> toggleRadio()
+                    3 -> showAppPickerDialog()
+                    4 -> showYandexKeyDialog()
+                    5 -> showNextWallpaper()
+                    6 -> openAmbientMode()
+                    7 -> startActivity(Intent(Settings.ACTION_SETTINGS))
                 }
             }
             .show()
